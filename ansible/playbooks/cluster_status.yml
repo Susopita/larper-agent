@@ -1,0 +1,51 @@
+---
+# =============================================================================
+# cluster_status.yml - Estado de Ray, GPUs, RAM y almacenamiento compartido.
+# =============================================================================
+- name: "Estado de Ray (head)"
+  hosts: ray_head
+  become: true
+  tasks:
+    - name: ray status
+      ansible.builtin.command: "{{ venv_dir }}/bin/ray status --address={{ ansible_host }}:{{ ray_port }}"
+      become_user: "{{ app_user }}"
+      environment:
+        HOME: "/home/{{ app_user }}"
+      register: ray_status
+      failed_when: false
+      changed_when: false
+
+    - name: Mostrar estado
+      ansible.builtin.debug:
+        var: ray_status.stdout_lines
+
+- name: "Hardware de los nodos"
+  hosts: ray_cluster
+  become: false
+  tasks:
+    - name: GPUs
+      ansible.builtin.command: >-
+        nvidia-smi --query-gpu=name,memory.total,memory.used,utilization.gpu
+        --format=csv,noheader
+      register: gpu
+      failed_when: false
+      changed_when: false
+
+    - name: Discos (compartido y datos)
+      ansible.builtin.command: df -h {{ shared_dir }} {{ data_root }}
+      register: disk
+      failed_when: false
+      changed_when: false
+
+    - name: Memoria
+      ansible.builtin.command: free -h
+      register: mem
+      failed_when: false
+      changed_when: false
+
+    - name: Mostrar resumen
+      ansible.builtin.debug:
+        msg:
+          - "host: {{ inventory_hostname }} | GPU: {{ gpu.stdout | default('n/a') }}"
+          - "{{ disk.stdout_lines | default([]) }}"
+          - "{{ mem.stdout_lines | default([]) }}"

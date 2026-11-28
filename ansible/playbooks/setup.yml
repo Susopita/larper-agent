@@ -1,0 +1,272 @@
+---
+# =============================================================================
+# setup.yml - Aprovisionamiento inicial del clúster (se ejecuta UNA vez).
+# Requisitos previos:
+#   1) PCs bootstrapeadas desde el USB (SSH + llave + driver).
+#   2) scripts/sync_data.sh ejecutado (repo y datos en /srv/dldata del head).
+#   3) ansible/inventory/hosts.yml generado o editado.
+# =============================================================================
+- name: "1/7 Preparar /data (partición de 488 GB) en todos los nodos"
+  hosts: ray_cluster
+  become: true
+  tasks:
+    - name: Detectar la partición de datos (ext4 > 400 GB o /data ya montado)
+      ansible.builtin.shell: |
+        if mountpoint -q /data; then
+          findmnt -no SOURCE /data
+        else
+          lsblk -b -dn -o NAME,SIZE,FSTYPE \
+            | awk '$3=="ext4" && $2>400000000000 {print "/dev/"$1; exit}'
+        fi
+      register: data_source
+      changed_when: false
+
+    - name: Verificar que existe una partición de datos
+      ansible.builtin.assert:
+        that: data_source.stdout | trim | length > 0
+        fail_msg: "No se encontró una partición ext4 > 400 GB para /data."
+
+    - name: Montar /data de forma persistente
+      ansible.posix.mount:
+        path: /data
+        src: "{{ data_source.stdout | trim }}"
+        fstype: ext4
+        opts: "defaults,noatime,nofail"
+        state: mounted
+
+    - name: Crear /data/stk (venv, pip cache, temp de Ray)
+      ansible.builtin.file:
+        path: /data/stk
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0775"
+
+    - name: Crear temp de Ray en /data
+      ansible.builtin.file:
+        path: /data/stk/ray_tmp
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0775"
+
+    - name: Bind-mount /data/stk/ray_tmp en /tmp/ray
+      ansible.posix.mount:
+        path: /tmp/ray
+        src: /data/stk/ray_tmp
+        fstype: none
+        opts: bind
+        state: mounted
+
+    - name: Permitir tráfico interno del clúster (puertos dinámicos de Ray)
+      ansible.builtin.command: ufw allow from {{ nfs_client_cidr }}
+      changed_when: false
+
+    - name: Abrir puerto GCS de Ray (6379)
+      ansible.builtin.command: ufw allow 6379/tcp
+      changed_when: false
+
+    - name: Abrir puerto dashboard agent de Ray (8076)
+      ansible.builtin.command: ufw allow 8076/tcp
+      changed_when: false
+
+- name: "2/7 NFS server en el head"
+  hosts: ray_head
+  become: true
+  tasks:
+    - name: Instalar servidor NFS
+      ansible.builtin.apt:
+        name: nfs-kernel-server
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Crear /data/dldata (datos reales del NFS en la partición grande)
+      ansible.builtin.file:
+        path: /data/dldata
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0775"
+
+    - name: Crear el punto de montaje {{ shared_dir }}
+      ansible.builtin.file:
+        path: "{{ shared_dir }}"
+        state: directory
+        mode: "0775"
+
+    - name: Bind-mount /data/dldata en {{ shared_dir }}
+      ansible.posix.mount:
+        path: "{{ shared_dir }}"
+        src: /data/dldata
+        fstype: none
+        opts: bind
+        state: mounted
+
+    - name: Asegurar el directorio compartido
+      ansible.builtin.file:
+        path: "{{ shared_dir }}"
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0775"
+
+    - name: Exportar el directorio a la subred del laboratorio
+      ansible.builtin.lineinfile:
+        path: /etc/exports
+        line: "{{ shared_dir }} {{ nfs_client_cidr }}(rw,sync,no_subtree_check,no_root_squash)"
+        regexp: '^{{ shared_dir | regex_escape }}\s'
+        create: true
+        mode: "0644"
+
+    - name: Asegurar el servicio NFS
+      ansible.builtin.service:
+        name: nfs-server
+        state: started
+        enabled: true
+
+    - name: Reexportar
+      ansible.builtin.command: exportfs -ra
+      changed_when: false
+
+- name: "3/7 Cliente NFS en los workers"
+  hosts: ray_workers
+  become: true
+  tasks:
+    - name: Instalar cliente NFS
+      ansible.builtin.apt:
+        name: nfs-common
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Crear punto de montaje
+      ansible.builtin.file:
+        path: "{{ shared_dir }}"
+        state: directory
+        mode: "0775"
+
+    - name: Montar el almacenamiento compartido (mismo path que el head)
+      ansible.posix.mount:
+        path: "{{ shared_dir }}"
+        src: "{{ hostvars[groups['ray_head'][0]].ansible_host }}:{{ shared_dir }}"
+        fstype: nfs
+        opts: "rw,hard,timeo=600,retrans=2,_netdev,nfsvers=4.2"
+        state: mounted
+
+- name: "4/7 Assets de SuperTuxKart en caché local"
+  hosts: ray_cluster
+  become: true
+  tasks:
+    - name: Comprobar assets en el almacenamiento compartido
+      ansible.builtin.stat:
+        path: "{{ shared_dir }}/assets/PySuperTuxKart2/1.5/__downloaded__.txt"
+      register: stk_assets
+
+    - name: Crear caché local de PySTK2
+      ansible.builtin.file:
+        path: /home/{{ app_user }}/.cache/PySuperTuxKart2/1.5
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0775"
+      when: stk_assets.stat.exists
+
+    - name: Copiar assets (NFS -> caché local del usuario)
+      ansible.builtin.command: >-
+        rsync -a --delete
+        {{ shared_dir }}/assets/PySuperTuxKart2/1.5/
+        /home/{{ app_user }}/.cache/PySuperTuxKart2/1.5/
+      when: stk_assets.stat.exists
+      changed_when: false
+
+    - name: Ajustar propietario de la caché
+      ansible.builtin.file:
+        path: /home/{{ app_user }}/.cache/PySuperTuxKart2
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        recurse: true
+      when: stk_assets.stat.exists
+
+- name: "5/7 Dependencias Python (todos los nodos)"
+  hosts: ray_cluster
+  become: true
+  tasks:
+    - name: Copiar deps_worker.sh
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../scripts/deps_worker.sh"
+        dest: /usr/local/sbin/stk-deps.sh
+        mode: "0755"
+
+    - name: Instalar dependencias (idempotente)
+      ansible.builtin.command: /usr/local/sbin/stk-deps.sh
+      environment:
+        PY_VER: "{{ python_version }}"
+        RAY_VERSION: "{{ ray_version }}"
+        TORCH_VERSION: "{{ torch_version }}"
+        TORCH_INDEX: "{{ torch_index_url }}"
+        NUMPY_VERSION: "{{ numpy_version }}"
+        GYM_VERSION: "{{ gymnasium_version }}"
+        DATA_ROOT: "{{ data_root }}"
+        VENV_DIR: "{{ venv_dir }}"
+        APP_USER: "{{ app_user }}"
+        SHARED_DIR: "{{ shared_dir }}"
+        REPO_SHARED: "{{ shared_repo_dir }}"
+      register: deps_result
+      changed_when: false
+
+- name: "6/7 JupyterLab en el head"
+  hosts: ray_head
+  become: true
+  tasks:
+    - name: Instalar la unidad systemd de Jupyter
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/stk-jupyter.service.j2"
+        dest: /etc/systemd/system/stk-jupyter.service
+        mode: "0644"
+      notify: reiniciar jupyter
+
+    - name: Habilitar y arrancar Jupyter
+      ansible.builtin.systemd:
+        name: stk-jupyter
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: reiniciar jupyter
+      ansible.builtin.systemd:
+        name: stk-jupyter
+        state: restarted
+        daemon_reload: true
+
+- name: "7/7 Verificación"
+  hosts: ray_cluster
+  become: true
+  tasks:
+    - name: Comprobar importaciones y CUDA
+      ansible.builtin.command: >-
+        {{ venv_dir }}/bin/python -c "import ray, torch, gymnasium, stk_agent;
+        print('ray', ray.__version__,
+        '| torch', torch.__version__,
+        '| cuda', torch.cuda.is_available())"
+      register: versions
+      changed_when: false
+
+    - name: Mostrar versiones
+      ansible.builtin.debug:
+        var: versions.stdout_lines
+
+    - name: Comprobar montaje NFS en workers
+      ansible.builtin.command: mountpoint -q {{ shared_dir }}
+      register: nfs_mount
+      changed_when: false
+      when: inventory_hostname in groups['ray_workers']
+
+    - name: Mostrar accesos del head
+      ansible.builtin.debug:
+        msg:
+          - "JupyterLab: http://{{ hostvars[groups['ray_head'][0]].ansible_host }}:{{ jupyter_port }}/?token={{ jupyter_token }}"
+          - "Dashboard Ray (tras cluster_start): http://{{ hostvars[groups['ray_head'][0]].ansible_host }}:{{ ray_dashboard_port }}"
+      run_once: true
+      when: inventory_hostname in groups['ray_head']

@@ -1,0 +1,4 @@
+---
+# Colecciones de Ansible necesarias (ansible.posix.mount).
+collections:
+  - name: ansible.posix

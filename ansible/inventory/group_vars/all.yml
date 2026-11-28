@@ -1,0 +1,35 @@
+# Variables comunes del clúster. Mantén las versiones sincronizadas con
+# scripts/deps_worker.sh (Ansible se las pasa como variables de entorno).
+
+app_user: trainer
+# Discos: cada PC tiene una partición ext4 de 488 GB montada en /data.
+# El venv y la caché de pip viven ahí (el root está casi lleno).
+data_root: /data
+venv_dir: /data/stk/venv
+shared_dir: /srv/dldata
+shared_repo_dir: /srv/dldata/repo
+
+# Segmento del laboratorio: switch TP-Link LS105G + Internet Sharing del Mac.
+# macOS crea la subred 192.168.2.0/24 con la Mac en 192.168.2.1.
+nfs_client_cidr: "192.168.2.0/24"
+
+# Puertos
+ray_port: 6379
+ray_dashboard_port: 8265
+# /tmp/ray existe tanto en Linux como en macOS (la Mac se une como worker).
+ray_temp_dir: /tmp/ray
+jupyter_port: 8888
+
+# Token de JupyterLab. Define JUPYTER_TOKEN en tu shell antes de ejecutar
+# setup.yml, o cámbialo aquí. Nunca lo subas al repo.
+jupyter_token: "{{ lookup('env', 'JUPYTER_TOKEN') | default('stk-lab', true) }}"
+
+# Versiones pinned (deben ser idénticas en todos los nodos)
+python_version: "3.11"
+ray_version: "2.49.0"
+torch_version: "2.7.1"
+torch_index_url: "https://download.pytorch.org/whl/cu128"
+numpy_version: "1.26.4"
+gymnasium_version: "1.1.1"
+
+# El repo de Hugging Face se configura en .env (HF_REPO_ID), no aquí.

@@ -1,0 +1,396 @@
+#!/usr/bin/env bash
+# =============================================================================
+# stk - Punto de entrada único desde la Mac.
+#
+#   ./stk setup-mac   # una vez: entorno Python 3.11/3.13 de la Mac (Ray worker + Jupyter local)
+#   ./stk up          # clúster si hay PCs en la LAN; si no, modo local en la Mac
+#   ./stk down        # apaga clúster (Mac + PCs) o el modo local
+#   ./stk status      # salud del clúster o estado local
+#   ./stk sync        # sincroniza código/datos al head
+#   ./stk eval        # evalúa en la Mac el último checkpoint de Hugging Face
+#
+# Topología: Mac (192.168.2.1, gateway/DHCP + worker Ray) ── switch LS105G ──
+#            pc01 (head, 192.168.2.11) · pc02-04 (workers .12-.14)
+# =============================================================================
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Ansible instalado por el proyecto (sin Homebrew) o el del sistema.
+if [[ -x "${REPO_ROOT}/.local/ansible-venv/bin/ansible-playbook" ]]; then
+  export PATH="${REPO_ROOT}/.local/ansible-venv/bin:${PATH}"
+fi
+LOCAL_DIR="${REPO_ROOT}/.local"
+VENV_DIR="${LOCAL_DIR}/venv"
+HEAD_IP="${STK_HEAD_IP:-192.168.2.11}"
+SSH_KEY="${LAB_SSH_KEY:-${HOME}/.ssh/labcluster}"
+INVENTORY="${REPO_ROOT}/ansible/inventory/hosts.yml"
+SETUP_MARKER="${LOCAL_DIR}/setup.done"
+JUPYTER_PID="${LOCAL_DIR}/jupyter.pid"
+JUPYTER_LOG="${LOCAL_DIR}/jupyter.log"
+JUPYTER_PORT="${STK_LOCAL_PORT:-8888}"
+NO_OPEN="${NO_OPEN:-0}"
+
+log()  { printf '\n\033[1;34m[stk]\033[0m %s\n' "$*"; }
+ok()   { printf '\033[1;32m[stk]\033[0m %s\n' "$*"; }
+warn() { printf '\n\033[1;33m[stk][aviso]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\n\033[1;31m[stk][error]\033[0m %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Uso: ./stk <comando>
+
+  setup-mac            Prepara .local/venv (Python 3.11/3.13: Ray, torch, STK) en la Mac
+  up [opciones]        Levanta el clúster si hay PCs; si no, Jupyter local
+      --setup          Fuerza ansible setup.yml (reinstala deps / Jupyter del head)
+      --seed-venv      Instala el head y copia su venv a los workers por LAN (rápido)
+      --no-sync        No sincroniza código/datos antes de arrancar
+      --no-open        No abre el navegador
+  down                 Apaga Ray (Mac + PCs) y desmonta NFS, o el modo local
+  status               Salud del clúster (GPU, RAM, disco, ray status) o estado local
+  sync                 Sincroniza repo + datasets Mac → head
+  pull [--code]        Trae de vuelta notebooks (y código con --code) del head
+  eval [args]          Evalúa el último checkpoint de HF en la Mac (pasa args a eval_latest.py)
+EOF
+}
+
+load_env() {
+  [[ -f "${REPO_ROOT}/.env" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+    [[ "${line}" == *=* ]] || continue
+    local key="${line%%=*}"
+    local value="${line#*=}"
+    key="$(printf '%s' "${key}" | xargs)"
+    [[ -z "${key}" ]] && continue
+    local current
+    eval "current=\${${key}:-}"
+    if [[ -z "${current}" ]]; then
+      export "${key}=${value}"
+    fi
+  done < "${REPO_ROOT}/.env"
+}
+
+require_key() {
+  [[ -f "${SSH_KEY}" ]] || die "Falta ${SSH_KEY}. Ejecuta scripts/prepare_usb.sh y bootstrapea las PCs."
+}
+
+lan_available() {
+  [[ -f "${SSH_KEY}" ]] || return 1
+  ssh -i "${SSH_KEY}" -o BatchMode=yes -o ConnectTimeout=3 \
+      -o StrictHostKeyChecking=accept-new "trainer@${HEAD_IP}" true 2>/dev/null
+}
+
+ensure_mac_env() {
+  if [[ ! -x "${VENV_DIR}/bin/python" ]]; then
+    log "La Mac no tiene entorno local todavía. Ejecutando setup-mac (una sola vez)..."
+    bash "${REPO_ROOT}/scripts/mac_worker_setup.sh"
+  fi
+}
+
+ensure_inventory() {
+  [[ -f "${INVENTORY}" ]] && return 0
+  warn "No existe ${INVENTORY}; ejecutando discover_nodes.sh..."
+  bash "${REPO_ROOT}/scripts/discover_nodes.sh" || die "No se pudo generar el inventario. Revisa la LAN y el bootstrap."
+}
+
+ensure_ansible() {
+  command -v ansible-playbook >/dev/null 2>&1 && return 0
+  if [[ -x "${REPO_ROOT}/.local/ansible-venv/bin/ansible-playbook" ]]; then
+    export PATH="${REPO_ROOT}/.local/ansible-venv/bin:${PATH}"
+    return 0
+  fi
+  log "Instalando Ansible en .local/ansible-venv (una sola vez, sin Homebrew)..."
+  bash "${REPO_ROOT}/scripts/mac_ansible_setup.sh"
+  export PATH="${REPO_ROOT}/.local/ansible-venv/bin:${PATH}"
+  command -v ansible-playbook >/dev/null 2>&1 || die "Ansible no quedó disponible."
+}
+
+run_playbook() {
+  (
+    unset PYTHONPATH
+    cd "${REPO_ROOT}/ansible"
+    ansible-playbook "$@"
+  )
+}
+
+setup_needed() {
+  [[ ! -f "${SETUP_MARKER}" ]]
+}
+
+code_changed() {
+  [[ -f "${SETUP_MARKER}" ]] || return 1
+  [[ -n "$(find "${REPO_ROOT}/stk_rl" "${REPO_ROOT}/MarioCar/src" -type f \
+        -newer "${SETUP_MARKER}" -print -quit 2>/dev/null)" ]]
+}
+
+open_url() {
+  [[ "${NO_OPEN}" == "1" ]] && return 0
+  command -v open >/dev/null 2>&1 && open "$1" >/dev/null 2>&1 || true
+}
+
+jupyter_token() {
+  if [[ -n "${JUPYTER_TOKEN:-}" ]]; then
+    printf '%s' "${JUPYTER_TOKEN}"
+  elif [[ -f "${LOCAL_DIR}/jupyter.token" ]]; then
+    cat "${LOCAL_DIR}/jupyter.token"
+  else
+    local token
+    token="$(openssl rand -hex 16)"
+    mkdir -p "${LOCAL_DIR}"
+    printf '%s' "${token}" > "${LOCAL_DIR}/jupyter.token"
+    chmod 600 "${LOCAL_DIR}/jupyter.token"
+    printf '%s' "${token}"
+  fi
+}
+
+jupyter_pid_alive() {
+  [[ -f "${JUPYTER_PID}" ]] || return 1
+  local pid
+  pid="$(cat "${JUPYTER_PID}" 2>/dev/null || true)"
+  [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null
+}
+
+port_free() {
+  ! nc -z 127.0.0.1 "$1" >/dev/null 2>&1
+}
+
+pick_local_port() {
+  local port="${JUPYTER_PORT}"
+  local i
+  for i in $(seq 0 10); do
+    if port_free "$((JUPYTER_PORT + i))"; then
+      printf '%s' "$((JUPYTER_PORT + i))"
+      return 0
+    fi
+  done
+  die "No hay puerto libre entre ${JUPYTER_PORT} y $((JUPYTER_PORT + 10))."
+}
+
+wait_port() {
+  local port="$1" tries=60
+  while (( tries > 0 )); do
+    if ! port_free "${port}"; then
+      return 0
+    fi
+    sleep 0.5
+    tries=$((tries - 1))
+  done
+  return 1
+}
+
+# ------------------------------------------------------------------- comandos
+cmd_setup_mac() {
+  bash "${REPO_ROOT}/scripts/mac_worker_setup.sh" "$@"
+}
+
+cmd_sync() {
+  bash "${REPO_ROOT}/scripts/sync_data.sh" "$@"
+}
+
+cmd_pull() {
+  bash "${REPO_ROOT}/scripts/sync_back.sh" "$@"
+}
+
+cmd_up() {
+  local force_setup=0 no_sync=0 seed_venv=0
+  NO_OPEN=0
+  for arg in "$@"; do
+    case "${arg}" in
+      --setup) force_setup=1 ;;
+      --seed-venv) seed_venv=1 ;;
+      --no-sync) no_sync=1 ;;
+      --no-open) NO_OPEN=1 ;;
+      *) die "Opción desconocida para up: ${arg}" ;;
+    esac
+  done
+
+  load_env
+
+  if lan_available; then
+    log "LAN detectada (head ${HEAD_IP}). Modo CLÚSTER."
+    ensure_ansible
+    ensure_inventory
+
+    # Primero el código/datos: setup.yml instala stk-agent/stk_rl desde /srv/dldata/repo.
+    if [[ "${no_sync}" == "0" ]]; then
+      log "Sincronizando código y datos al head..."
+      bash "${REPO_ROOT}/scripts/sync_data.sh"
+    fi
+
+    if [[ "${force_setup}" == "1" ]] || setup_needed || [[ "${seed_venv}" == "1" ]]; then
+      [[ -n "${JUPYTER_TOKEN:-}" ]] || warn "JUPYTER_TOKEN vacío: el head usará el token por defecto 'stk-lab'. Edita .env."
+      mkdir -p "${LOCAL_DIR}"
+      if [[ "${seed_venv}" == "1" ]]; then
+        log "Setup del head..."
+        run_playbook playbooks/setup.yml --limit ray_head
+        log "Sembrando el venv del head en los workers por LAN (1 Gbps)..."
+        run_playbook playbooks/seed_venv.yml
+        log "Completando setup de los workers (solo sistema + paquetes del repo)..."
+        run_playbook playbooks/setup.yml --limit ray_workers
+      else
+        log "Ejecutando setup del clúster (una vez o tras cambios de código)..."
+        run_playbook playbooks/setup.yml
+      fi
+      touch "${SETUP_MARKER}"
+    else
+      log "Setup ya aplicado (usa --setup para forzar reinstalación)."
+      if code_changed; then
+        warn "El código del repo cambió desde el último setup. Ejecuta './stk up --setup' antes de entrenar para reinstalar stk-agent/stk_rl en los nodos."
+      fi
+    fi
+
+    log "Arrancando Ray en las PCs..."
+    run_playbook playbooks/cluster_start.yml
+
+    local mac_ok=1
+    if ! ensure_mac_env; then
+      mac_ok=0
+      warn "No se pudo preparar el entorno de la Mac; el clúster sigue funcionando sin ella."
+    fi
+    if [[ "${mac_ok}" == "1" ]]; then
+      log "Uniendo la Mac al clúster como worker de simulaciones..."
+      "${VENV_DIR}/bin/ray" stop --force >/dev/null 2>&1 || true
+      if ! RAY_ENABLE_WINDOWS_OR_OSX_CLUSTER=1 "${VENV_DIR}/bin/ray" start \
+        --address="${HEAD_IP}:6379" \
+        --num-cpus=12 \
+        --disable-usage-stats; then
+        mac_ok=0
+        warn "La Mac no pudo unirse a Ray (versión de Python/Ray distinta). El clúster sigue arriba; revisa ./stk setup-mac."
+      fi
+    fi
+
+    local token="${JUPYTER_TOKEN:-stk-lab}"
+    local jupyter_url="http://${HEAD_IP}:8888/?token=${token}"
+    local dash_url="http://${HEAD_IP}:8265"
+    if jupyter_pid_alive; then
+      warn "Hay un Jupyter local de una sesión anterior en la Mac; './stk down' lo detiene."
+    fi
+    ok "Clúster listo."
+    echo "  JupyterLab: ${jupyter_url}"
+    echo "  Dashboard : ${dash_url}"
+    if [[ "${mac_ok}" == "1" ]]; then
+      echo "  Mac       : unida como worker Ray (2 simulaciones)"
+    else
+      echo "  Mac       : NO unida (revisa ./stk setup-mac)"
+    fi
+    open_url "${jupyter_url}"
+  else
+    log "No se alcanza ${HEAD_IP}: modo LOCAL (Mac-only)."
+    ensure_mac_env
+    local token port
+    port="$(pick_local_port)"
+
+    if jupyter_pid_alive; then
+      port="$(cat "${LOCAL_DIR}/jupyter.port" 2>/dev/null || printf '%s' "${JUPYTER_PORT}")"
+      token="$(cat "${LOCAL_DIR}/jupyter.token" 2>/dev/null || jupyter_token)"
+      ok "JupyterLab local ya estaba corriendo."
+    else
+      token="$(jupyter_token)"
+      mkdir -p "${LOCAL_DIR}"
+      printf '%s' "${token}" > "${LOCAL_DIR}/jupyter.token"
+      chmod 600 "${LOCAL_DIR}/jupyter.token"
+      log "Arrancando JupyterLab local (root: ${REPO_ROOT})..."
+      (
+        cd "${REPO_ROOT}"
+        nohup env \
+          STK_MODE=local \
+          STK_REPO_DIR="${REPO_ROOT}" \
+          STK_SHARED_DIR="${LOCAL_DIR}" \
+          JUPYTER_TOKEN="${token}" \
+          "${VENV_DIR}/bin/jupyter" lab \
+            --no-browser \
+            --ip=127.0.0.1 \
+            --port="${port}" \
+            --ServerApp.root_dir="${REPO_ROOT}" \
+            --IdentityProvider.token="${token}" \
+            > "${JUPYTER_LOG}" 2>&1 &
+        echo $! > "${JUPYTER_PID}"
+      )
+      printf '%s' "${port}" > "${LOCAL_DIR}/jupyter.port"
+      wait_port "${port}" || die "Jupyter local no arrancó. Revisa ${JUPYTER_LOG}."
+    fi
+
+    local url="http://127.0.0.1:${port}/?token=${token}"
+    ok "Modo local listo."
+    echo "  JupyterLab: ${url}"
+    echo "  Checkpoints/eval locales: ${LOCAL_DIR}"
+    open_url "${url}"
+  fi
+}
+
+cmd_down() {
+  load_env
+  if jupyter_pid_alive; then
+    log "Deteniendo Jupyter local..."
+    kill "$(cat "${JUPYTER_PID}")" 2>/dev/null || true
+    rm -f "${JUPYTER_PID}"
+  fi
+
+  if [[ -x "${VENV_DIR}/bin/ray" ]]; then
+    log "Deteniendo Ray en la Mac..."
+    "${VENV_DIR}/bin/ray" stop --force >/dev/null 2>&1 || true
+  fi
+
+  if lan_available && [[ -f "${INVENTORY}" ]]; then
+    log "Deteniendo Ray y NFS en las PCs..."
+    ensure_ansible
+    run_playbook playbooks/cluster_stop.yml
+  else
+    log "No hay PCs alcanzables; solo se detuvo el modo local."
+  fi
+  ok "Todo detenido."
+}
+
+cmd_status() {
+  load_env
+  if lan_available; then
+    ensure_ansible
+    ensure_inventory
+    run_playbook playbooks/cluster_status.yml
+    if [[ -x "${VENV_DIR}/bin/ray" ]] && pgrep -f raylet >/dev/null 2>&1; then
+      ok "Mac: worker Ray activo"
+    else
+      warn "Mac: NO está unida al clúster (./stk up para unirla)"
+    fi
+    echo "  JupyterLab: http://${HEAD_IP}:8888/?token=${JUPYTER_TOKEN:-stk-lab}"
+    echo "  Dashboard : http://${HEAD_IP}:8265"
+  else
+    log "Modo local (sin PCs alcanzables)."
+    if jupyter_pid_alive; then
+      local token
+      token="$(cat "${LOCAL_DIR}/jupyter.token" 2>/dev/null || jupyter_token)"
+      ok "Jupyter local activo: http://127.0.0.1:$(cat "${LOCAL_DIR}/jupyter.port" 2>/dev/null || echo "${JUPYTER_PORT}")/?token=${token}"
+    else
+      echo "  Jupyter local: detenido"
+    fi
+    du -sh "${LOCAL_DIR}" 2>/dev/null | awk '{print "  Espacio .local:", $1}'
+    if [[ -x "${VENV_DIR}/bin/ray" ]]; then
+      "${VENV_DIR}/bin/ray" status 2>/dev/null || echo "  Ray local: inactivo"
+    fi
+  fi
+}
+
+cmd_eval() {
+  load_env
+  ensure_mac_env
+  "${VENV_DIR}/bin/python" "${REPO_ROOT}/scripts/eval_latest.py" "$@"
+}
+
+main() {
+  local cmd="${1:-}"
+  [[ -n "${cmd}" ]] || { usage; exit 1; }
+  shift || true
+  case "${cmd}" in
+    setup-mac) cmd_setup_mac "$@" ;;
+    up)        cmd_up "$@" ;;
+    down)      cmd_down ;;
+    status)    cmd_status ;;
+    sync)      cmd_sync "$@" ;;
+    pull)      cmd_pull "$@" ;;
+    eval)      cmd_eval "$@" ;;
+    -h|--help|help) usage ;;
+    *) usage; die "Comando desconocido: ${cmd}" ;;
+  esac
+}
+
+main "$@"

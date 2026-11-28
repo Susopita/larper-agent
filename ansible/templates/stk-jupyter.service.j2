@@ -1,0 +1,26 @@
+[Unit]
+Description=STK Agent - JupyterLab (head del clúster)
+After=network-online.target nfs-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ app_user }}
+Group={{ app_user }}
+WorkingDirectory={{ shared_repo_dir }}
+Environment=HOME=/home/{{ app_user }}
+Environment=JUPYTER_TOKEN={{ jupyter_token }}
+Environment=HF_HOME={{ shared_dir }}/hf_cache
+Environment=TOKENIZERS_PARALLELISM=false
+ExecStart={{ venv_dir }}/bin/jupyter lab \
+    --no-browser \
+    --ip=0.0.0.0 \
+    --port={{ jupyter_port }} \
+    --ServerApp.root_dir={{ shared_repo_dir }} \
+    --ServerApp.allow_remote_access=True \
+    --IdentityProvider.token=${JUPYTER_TOKEN}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

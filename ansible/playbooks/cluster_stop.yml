@@ -1,0 +1,42 @@
+---
+# =============================================================================
+# cluster_stop.yml - "Desconectar": detiene Ray y desmonta el NFS.
+# El servicio NFS del head queda activo (inofensivo); se puede parar a mano.
+# =============================================================================
+- name: "1/2 Detener workers y desmontar NFS"
+  hosts: ray_workers
+  become: true
+  tasks:
+    - name: Detener Ray en el worker
+      ansible.builtin.command: "{{ venv_dir }}/bin/ray stop --force"
+      become_user: "{{ app_user }}"
+      environment:
+        HOME: "/home/{{ app_user }}"
+      failed_when: false
+      changed_when: false
+
+    - name: Desmontar el almacenamiento compartido
+      ansible.posix.mount:
+        path: "{{ shared_dir }}"
+        state: unmounted
+      failed_when: false
+
+- name: "2/2 Detener el head"
+  hosts: ray_head
+  become: true
+  tasks:
+    - name: Detener Ray en el head
+      ansible.builtin.command: "{{ venv_dir }}/bin/ray stop --force"
+      become_user: "{{ app_user }}"
+      environment:
+        HOME: "/home/{{ app_user }}"
+      failed_when: false
+      changed_when: false
+
+- name: "Resumen"
+  hosts: ray_head
+  become: false
+  tasks:
+    - name: Estado final
+      ansible.builtin.debug:
+        msg: "Clúster detenido. Para volver a entrenar: ansible-playbook playbooks/cluster_start.yml"

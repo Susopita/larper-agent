@@ -1,0 +1,127 @@
+---
+# =============================================================================
+# seed_venv.yml - Copia el venv ya instalado en el head hacia los workers por
+# la LAN de 1 Gbps, en lugar de descargar PyTorch/CUDA/Ray en cada uno.
+#
+# Requisito: el venv del head debe existir y estar completo:
+#   ansible-playbook playbooks/setup.yml --limit ray_head
+#
+# Luego:
+#   ansible-playbook playbooks/seed_venv.yml
+#   ansible-playbook playbooks/setup.yml --limit ray_workers
+#
+# El setup de los workers instalará paquetes de sistema + Python 3.11, verá el
+# marcador del venv copiado y se saltará las descargas pip pesadas.
+# =============================================================================
+- name: "Preparar clave de sincronización en el head"
+  hosts: ray_head
+  become: true
+  tasks:
+    - name: Verificar que el venv del head existe
+      ansible.builtin.stat:
+        path: /data/stk/venv/bin/python
+      register: head_venv
+
+    - name: Fallar si el head no tiene venv
+      ansible.builtin.assert:
+        that: head_venv.stat.exists
+        fail_msg: "No existe /data/stk/venv en el head. Ejecuta primero: ansible-playbook playbooks/setup.yml --limit ray_head"
+
+    - name: Instalar rsync en el head
+      ansible.builtin.apt:
+        name: rsync
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Generar clave interna head -> workers (id_stk_sync)
+      ansible.builtin.command: >-
+        ssh-keygen -q -t ed25519 -N "" -C "stk-sync"
+        -f /home/{{ app_user }}/.ssh/id_stk_sync
+      args:
+        creates: "/home/{{ app_user }}/.ssh/id_stk_sync"
+      become_user: "{{ app_user }}"
+
+    - name: Leer clave pública de sincronización
+      ansible.builtin.slurp:
+        src: "/home/{{ app_user }}/.ssh/id_stk_sync.pub"
+      register: sync_pub
+      become_user: "{{ app_user }}"
+
+- name: "Autorizar la clave del head en los workers"
+  hosts: ray_workers
+  become: true
+  tasks:
+    - name: Verificar que /data está montado
+      ansible.builtin.command: mountpoint -q /data
+      changed_when: false
+
+    - name: Instalar rsync en el worker
+      ansible.builtin.apt:
+        name: rsync
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Autorizar la clave del head (solo desde la IP del head)
+      ansible.builtin.authorized_key:
+        user: "{{ app_user }}"
+        key: "{{ hostvars[groups['ray_head'][0]]['sync_pub']['content'] | b64decode }}"
+        key_options: >-
+          from="{{ hostvars[groups['ray_head'][0]].ansible_host }}"
+        state: present
+
+    - name: Crear /data/stk en el worker
+      ansible.builtin.file:
+        path: /data/stk
+        state: directory
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        mode: "0775"
+
+- name: "Copiar el venv del head a cada worker por LAN"
+  hosts: ray_workers
+  become: true
+  tasks:
+    - name: Eliminar venv previo en el worker (parcial o creado por root)
+      ansible.builtin.file:
+        path: /data/stk/venv
+        state: absent
+
+    - name: rsync /data/stk/venv (head -> worker)
+      ansible.builtin.command: >-
+        rsync -a --delete --numeric-ids
+        -e "ssh -i /home/{{ app_user }}/.ssh/id_stk_sync
+        -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+        /data/stk/venv/
+        {{ app_user }}@{{ ansible_host }}:/data/stk/venv/
+      delegate_to: "{{ groups['ray_head'][0] }}"
+      become: true
+      become_user: "{{ app_user }}"
+      register: rsync_venv
+      changed_when: true
+
+    - name: Ajustar propietario del venv copiado
+      ansible.builtin.file:
+        path: /data/stk/venv
+        owner: "{{ app_user }}"
+        group: "{{ app_user }}"
+        recurse: true
+
+    - name: Verificar que el python del venv copiado existe
+      ansible.builtin.stat:
+        path: /data/stk/venv/bin/python
+      register: copied_python
+
+    - name: Confirmar copia
+      ansible.builtin.assert:
+        that: copied_python.stat.exists
+        fail_msg: "El venv no se copió correctamente en {{ inventory_hostname }}"
+
+- name: "Resumen"
+  hosts: ray_workers
+  become: false
+  tasks:
+    - name: Mostrar estado
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: venv sembrado desde el head ({{ rsync_venv.stdout_lines | default([]) }})"

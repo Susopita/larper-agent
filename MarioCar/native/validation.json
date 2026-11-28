@@ -1,0 +1,33 @@
+{
+  "stk_agent": "0.6.0",
+  "native_engine": "0.7.4+lookback.1",
+  "tests": {
+    "passed": 13,
+    "unit": 9,
+    "native_integration": 4
+  },
+  "linux": {
+    "python": "3.11",
+    "wheel_platform": "manylinux_2_34_x86_64",
+    "clean_install_passed": true,
+    "real_rendering_tested": true,
+    "camera_and_rgb_tested": true,
+    "independent_agent_cameras_tested": true,
+    "object_pickup_and_use_tested": true
+  },
+  "windows": {
+    "python": "3.11",
+    "architecture": "x86_64",
+    "cross_compilation_passed": true,
+    "bundled_import_symbols_checked": 1172,
+    "unresolved_bundled_import_symbols": 0,
+    "native_windows_execution_tested": false
+  },
+  "compatibility": {
+    "seven_control_agents": true,
+    "seven_column_recordings": true,
+    "original_0_5_reader_reads_new_recordings": true,
+    "old_native_action_pickle_loads": true
+  },
+  "source_archive_sha256": "b36c9743ddab5045b80431b959a48520c4b72c08aaad7c825384b5ff93f00997"
+}

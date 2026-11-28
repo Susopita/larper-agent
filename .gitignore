@@ -1,0 +1,30 @@
+# Secretos y configuración local
+.env
+*.env.local
+ansible/inventory/hosts.yml
+ansible/*.retry
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# MarioCar: datos, entornos y artefactos locales (el código sí se versiona)
+MarioCar/data/
+MarioCar/runs/
+MarioCar/dist/
+MarioCar/.venv/
+
+# Notebooks / macOS / logs
+.ipynb_checkpoints/
+.DS_Store
+*.log
+.pytest_cache/
+
+# Modo local de la Mac (venv, checkpoints y logs locales)
+.local/
+
+# Artefactos de build
+*.egg-info/
+build/

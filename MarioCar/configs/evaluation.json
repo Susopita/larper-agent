@@ -1,0 +1,22 @@
+{
+  "track": "lighthouse",
+  "kart": "tux",
+  "bot_kart": "random",
+  "kart_pool": null,
+  "avoid_duplicate_karts": true,
+  "show_names": false,
+  "laps": 3,
+  "num_karts": 8,
+  "difficulty": 2,
+  "seed": 42,
+  "player_slot": 0,
+  "reverse": false,
+  "width": 240,
+  "height": 136,
+  "tick_hz": 24,
+  "policy_hz": 24,
+  "rgb_hz": 24,
+  "quality": "sd",
+  "overlay": true,
+  "max_seconds": 600.0
+}
