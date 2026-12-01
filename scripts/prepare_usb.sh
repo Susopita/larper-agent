@@ -8,6 +8,11 @@
 # Genera ~/.ssh/labcluster (si no existe) y copia al USB:
 #   stk-bootstrap/bootstrap_usb.sh
 #   stk-bootstrap/deps_worker.sh
+#   stk-bootstrap/check_health.sh
+#   stk-bootstrap/auto_setup.sh
+#   stk-bootstrap/setup_head.sh
+#   stk-bootstrap/harden_node.sh
+#   stk-bootstrap/repo.tar.gz
 #   stk-bootstrap/labcluster.pub
 #   stk-bootstrap/NVIDIA-Linux-*.run        (opcional)
 # =============================================================================
@@ -42,7 +47,19 @@ mkdir -p "${DEST}"
 log "Copiando scripts al USB..."
 install -m 0755 "${REPO_ROOT}/scripts/bootstrap_usb.sh" "${DEST}/bootstrap_usb.sh"
 install -m 0755 "${REPO_ROOT}/scripts/deps_worker.sh" "${DEST}/deps_worker.sh"
+install -m 0755 "${REPO_ROOT}/scripts/check_health.sh" "${DEST}/check_health.sh"
+install -m 0755 "${REPO_ROOT}/scripts/auto_setup.sh" "${DEST}/auto_setup.sh"
+install -m 0755 "${REPO_ROOT}/scripts/setup_head.sh" "${DEST}/setup_head.sh"
+install -m 0755 "${REPO_ROOT}/scripts/harden_node.sh" "${DEST}/harden_node.sh"
 install -m 0644 "${PUB}" "${DEST}/labcluster.pub"
+
+log "Creando repo.tar.gz para el head..."
+tar -czf "${DEST}/repo.tar.gz" -C "${REPO_ROOT}" \
+  --exclude='./.git' --exclude='./.local' --exclude='./.env' \
+  --exclude='./MarioCar/data' --exclude='./MarioCar/runs' \
+  --exclude='./MarioCar/dist' --exclude='./MarioCar/.venv' \
+  --exclude='*/__pycache__' --exclude='*.egg-info' \
+  --exclude='./ansible/inventory/hosts.yml' --exclude='*.pyc' .
 
 if [[ -n "${DRIVER}" ]]; then
   [[ -f "${DRIVER}" ]] || die "No existe el instalador indicado: ${DRIVER}"
@@ -58,15 +75,23 @@ cat <<EOF
 Pasos:
   1. Conecta el USB en cada PC del laboratorio.
   2. Abre una terminal en el USB y ejecuta (una vez por PC). La Mac es el
-     gateway/DHCP de la red en 192.168.2.1; usa estas IPs fijas:
+     gateway/DHCP del router en 192.168.1.1; usa estas IPs fijas:
 
-       sudo bash bootstrap_usb.sh pc01 192.168.2.11/24 192.168.2.1
-       sudo bash bootstrap_usb.sh pc02 192.168.2.12/24 192.168.2.1
-       sudo bash bootstrap_usb.sh pc03 192.168.2.13/24 192.168.2.1
-       sudo bash bootstrap_usb.sh pc04 192.168.2.14/24 192.168.2.1
+       sudo bash bootstrap_usb.sh pc01 192.168.1.11/24 192.168.1.1
+       sudo bash bootstrap_usb.sh pc02 192.168.1.12/24 192.168.1.1
+       sudo bash bootstrap_usb.sh pc03 192.168.1.13/24 192.168.1.1
+       sudo bash bootstrap_usb.sh pc04 192.168.1.14/24 192.168.1.1
+       sudo bash bootstrap_usb.sh pc05 192.168.1.15/24 192.168.1.1
+       sudo bash bootstrap_usb.sh pc06 192.168.1.16/24 192.168.1.1
 
   3. Anota la IP que imprime cada PC (o ejecuta scripts/discover_nodes.sh).
   4. Reinicia las PCs donde se haya instalado el driver NVIDIA.
+
+Salud del hardware (opcional):
+  sudo bash check_health.sh
+  sudo bash check_health.sh --stress
+
+El bootstrap crea 'trainer' con UID/GID 1004 (requisito del NFS).
 
 Llave pública que se autorizará en las PCs:
 $(cat "${PUB}")

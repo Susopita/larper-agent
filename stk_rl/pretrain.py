@@ -84,7 +84,7 @@ class _SpacesOnlyEnv(gym.Env):
         return np.zeros(self._shape, dtype=np.float32), 0.0, False, False, {}
 
 
-def _build_trainable_module(device: torch.device):
+def _build_trainable_module(device: torch.device, model_config: dict | None = None):
     """Construye un módulo PPO real (con cabeza vf) sin lanzar STK."""
     from ray.tune.registry import register_env as ray_register_env
 
@@ -100,7 +100,7 @@ def _build_trainable_module(device: torch.device):
         .rl_module(
             rl_module_spec=RLModuleSpec(
                 module_class=LarpNet,
-                model_config=MODEL_CONFIG,
+                model_config=model_config or MODEL_CONFIG,
             )
         )
     )
@@ -357,6 +357,12 @@ def pretrain(args) -> Path:
     )
 
     algo, module = _build_trainable_module(device)
+    if args.init_state:
+        init_path = Path(args.init_state).expanduser()
+        state = torch.load(init_path, map_location="cpu", weights_only=False)
+        module.set_state(state)
+        module.to(device)
+        print(f"[pretrain] inicializado desde {init_path}", flush=True)
     optimizer = torch.optim.Adam(module.parameters(), lr=args.lr)
     started = time.perf_counter()
     total_transitions = 0
@@ -462,6 +468,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--grad-clip", type=float, default=1.0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit-episodes", type=int, default=0)
+    p.add_argument("--init-state", default="", help="Estado MARWIL/BC del que partir")
     p.add_argument("--device", default="cuda", choices=("cuda", "cpu", "mps"))
     return p
 

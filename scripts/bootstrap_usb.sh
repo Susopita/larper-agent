@@ -3,13 +3,13 @@
 # bootstrap_usb.sh - Prepara una PC del laboratorio (Ubuntu) para el clúster.
 # Se ejecuta UNA vez por PC, desde el USB, como root:
 #
-#   sudo bash bootstrap_usb.sh pc01 192.168.2.11/24 192.168.2.1
-#   sudo bash bootstrap_usb.sh pc02 192.168.2.12/24 192.168.2.1
-#   sudo bash bootstrap_usb.sh pc03 192.168.2.13/24 192.168.2.1
-#   sudo bash bootstrap_usb.sh pc04 192.168.2.14/24 192.168.2.1
+#   sudo bash bootstrap_usb.sh pc01 192.168.1.11/24 192.168.1.1
+#   sudo bash bootstrap_usb.sh pc02 192.168.1.12/24 192.168.1.1
+#   sudo bash bootstrap_usb.sh pc03 192.168.1.13/24 192.168.1.1
+#   sudo bash bootstrap_usb.sh pc04 192.168.1.14/24 192.168.1.1
 #   sudo bash bootstrap_usb.sh pc03 --with-deps    # instalar stack aquí (sin Ansible)
 #
-# La Mac es el gateway/DHCP de la red (Internet Sharing) en 192.168.2.1.
+# El router es el gateway/DHCP de la red en 192.168.1.1.
 #
 # Requiere que junto a este script estén:
 #   - labcluster.pub   (llave pública generada por scripts/prepare_usb.sh)
@@ -75,10 +75,52 @@ log "OS: ${PRETTY_NAME} (${VERSION_ID:-?}), glibc ${GLIBC}."
 log "Configurando hostname '${NODE}'..."
 hostnamectl set-hostname "${NODE}"
 
-log "Creando usuario '${APP_USER}' con sudo sin contraseña..."
-if ! id -u "${APP_USER}" >/dev/null 2>&1; then
-  useradd -m -s /bin/bash "${APP_USER}"
+log "Creando usuario '${APP_USER}' (UID/GID 1004) con sudo sin contraseña..."
+APP_UID=1004
+APP_GID=1004
+OLD_UID=""
+OLD_GID=""
+if getent passwd "${APP_USER}" >/dev/null 2>&1; then
+  OLD_UID="$(id -u "${APP_USER}")"
+  OLD_GID="$(id -g "${APP_USER}")"
 fi
+
+# El NFS del head usa sec=sys: el UID/GID debe coincidir exactamente en todas
+# las PCs. Si el usuario/group ya existe (p. ej. venía de una instalación
+# anterior), se migra; si el 1004 está ocupado por otro usuario, se aborta.
+if getent group "${APP_GID}" >/dev/null 2>&1; then
+  [[ "$(getent group "${APP_GID}" | cut -d: -f1)" == "${APP_USER}" ]] || \
+    die "El GID ${APP_GID} ya está ocupado por otro grupo; no puedo crear '${APP_USER}'."
+  if getent group "${APP_USER}" >/dev/null 2>&1 && \
+     [[ "$(getent group "${APP_USER}" | cut -d: -f3)" != "${APP_GID}" ]]; then
+    groupmod -g "${APP_GID}" "${APP_USER}"
+  fi
+elif getent group "${APP_USER}" >/dev/null 2>&1; then
+  groupmod -g "${APP_GID}" "${APP_USER}"
+else
+  groupadd -g "${APP_GID}" "${APP_USER}"
+fi
+
+if getent passwd "${APP_UID}" >/dev/null 2>&1; then
+  [[ "$(getent passwd "${APP_UID}" | cut -d: -f1)" == "${APP_USER}" ]] || \
+    die "El UID ${APP_UID} ya está ocupado por otro usuario; no puedo crear '${APP_USER}'."
+fi
+
+if ! id -u "${APP_USER}" >/dev/null 2>&1; then
+  useradd -u "${APP_UID}" -g "${APP_GID}" -m -s /bin/bash "${APP_USER}"
+else
+  if [[ "${OLD_UID}" != "${APP_UID}" || "${OLD_GID}" != "${APP_GID}" ]]; then
+    warn "Migrando '${APP_USER}' de UID/GID ${OLD_UID}:${OLD_GID} a ${APP_UID}:${APP_GID}..."
+    usermod -u "${APP_UID}" -g "${APP_GID}" "${APP_USER}"
+    [[ -d /home/${APP_USER} ]] && \
+      find "/home/${APP_USER}" -xdev \( -user "${OLD_UID}" -o -group "${OLD_GID}" \) \
+        -exec chown -h "${APP_UID}:${APP_GID}" {} + 2>/dev/null || true
+    [[ -d /data/stk ]] && \
+      find /data/stk -xdev \( -user "${OLD_UID}" -o -group "${OLD_GID}" \) \
+        -exec chown -h "${APP_UID}:${APP_GID}" {} + 2>/dev/null || true
+  fi
+fi
+log "Usuario '${APP_USER}' listo: $(id -u "${APP_USER}"):$(id -g "${APP_USER}")"
 echo "${APP_USER} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-stk-${APP_USER}"
 chmod 440 "/etc/sudoers.d/90-stk-${APP_USER}"
 
@@ -97,13 +139,15 @@ install -d -m 700 -o "${APP_USER}" -g "${APP_USER}" "/home/${APP_USER}/.ssh"
 cat "${PUBKEY_FILE}" > "/home/${APP_USER}/.ssh/authorized_keys"
 chown "${APP_USER}:${APP_USER}" "/home/${APP_USER}/.ssh/authorized_keys"
 chmod 600 "/home/${APP_USER}/.ssh/authorized_keys"
+install -d -m 0755 /etc/stk
+install -m 0644 "${PUBKEY_FILE}" /etc/stk/labcluster.pub
 systemctl enable --now ssh
 
 # ---------------------------------------------------------------- firewall
 log "Abriendo puertos del clúster (SSH, NFS, Ray, Jupyter)..."
 ufw allow 22/tcp >/dev/null
 # Tráfico interno del clúster: Ray usa puertos dinámicos para health-checks.
-ufw allow from 192.168.2.0/24 >/dev/null
+ufw allow from 192.168.1.0/24 >/dev/null
 ufw allow 111/tcp >/dev/null
 ufw allow 111/udp >/dev/null
 ufw allow 2049/tcp >/dev/null
@@ -117,7 +161,12 @@ log "Puertos abiertos."
 
 # ------------------------------------------------------------- IP estática
 if [[ -n "${STATIC_CIDR}" ]]; then
-  IFACE="$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+  # Preferir SIEMPRE la interfaz cableada; las PCs tienen WiFi y la ruta
+  # por defecto suele ser wlan, pero el clúster debe ir por Ethernet.
+  IFACE="$(ip -o link show | awk -F': ' '$2 ~ /^(en|eth)/ {print $2; exit}')"
+  if [[ -z "${IFACE}" ]]; then
+    IFACE="$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+  fi
   if [[ -z "${IFACE}" ]]; then
     IFACE="$(ip -o link show | awk -F': ' '$2 != "lo" {print $2; exit}')"
   fi

@@ -10,8 +10,8 @@ shared_dir: /srv/dldata
 shared_repo_dir: /srv/dldata/repo
 
 # Segmento del laboratorio: switch TP-Link LS105G + Internet Sharing del Mac.
-# macOS crea la subred 192.168.2.0/24 con la Mac en 192.168.2.1.
-nfs_client_cidr: "192.168.2.0/24"
+# macOS crea la subred 192.168.1.0/24 con la Mac en 192.168.1.1.
+nfs_client_cidr: "192.168.1.0/24"
 
 # Puertos
 ray_port: 6379

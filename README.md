@@ -18,7 +18,7 @@ con LAN usa el clúster completo; sin LAN cae a modo local en la Mac.
                              │
       ┌──────────────────────▼─────────────────────────────┐
       │ MacBook Air M3 — gateway + DHCP + WORKER Ray       │
-      │  192.168.2.1 (Internet Sharing → bridge100)        │
+      │  192.168.1.1 (Internet Sharing → bridge100)        │
       │  EnvRunners de STK (2 simulaciones)                │
       │  Jupyter: navegador (head o local, ver abajo)      │
       └──────────────────────┬─────────────────────────────┘
@@ -165,7 +165,7 @@ fuerza el reentrenamiento con `STK_RETRAIN_MARWIL=1`.
 **PCs del laboratorio (máx. 4)**
 - Ubuntu 22.04 o 24.04 (glibc ≥ 2.34)
 - NVIDIA con driver (si falta, el bootstrap lo instala; requiere reinicio)
-- IPs fijas: `pc01=.11`, `pc02=.12`, `pc03=.13`, `pc04=.14`, gateway `192.168.2.1`
+- IPs fijas: `pc01=.11`, `pc02=.12`, `pc03=.13`, `pc04=.14`, gateway `192.168.1.1`
 
 ---
 
@@ -205,10 +205,10 @@ bash scripts/prepare_usb.sh /Volumes/TU_USB --driver ~/Downloads/NVIDIA-Linux-x8
 Con el USB en cada PC, desde la carpeta `stk-bootstrap/`:
 
 ```bash
-sudo bash bootstrap_usb.sh pc01 192.168.2.11/24 192.168.2.1
-sudo bash bootstrap_usb.sh pc02 192.168.2.12/24 192.168.2.1
-sudo bash bootstrap_usb.sh pc03 192.168.2.13/24 192.168.2.1
-sudo bash bootstrap_usb.sh pc04 192.168.2.14/24 192.168.2.1
+sudo bash bootstrap_usb.sh pc01 192.168.1.11/24 192.168.1.1
+sudo bash bootstrap_usb.sh pc02 192.168.1.12/24 192.168.1.1
+sudo bash bootstrap_usb.sh pc03 192.168.1.13/24 192.168.1.1
+sudo bash bootstrap_usb.sh pc04 192.168.1.14/24 192.168.1.1
 ```
 
 Fija hostname/IP, crea `trainer`, autoriza la llave, abre firewall y comprueba
@@ -222,7 +222,7 @@ los checkpoints fallan con `PermissionError` al crear `checkpoint_*`.
 En este laboratorio el UID/GID correcto es **1004**:
 
 ```bash
-for ip in 192.168.2.11 192.168.2.12 192.168.2.13 192.168.2.14; do
+for ip in 192.168.1.11 192.168.1.12 192.168.1.13 192.168.1.14; do
   ssh trainer@$ip 'id trainer'
 done
 ```
@@ -260,8 +260,8 @@ workers por el switch a 1 Gbps, ahorrando tres descargas de ~6 GB.
 Al terminar imprime:
 
 ```
-JupyterLab: http://192.168.2.11:8888/?token=...
-Dashboard : http://192.168.2.11:8265
+JupyterLab: http://192.168.1.11:8888/?token=...
+Dashboard : http://192.168.1.11:8265
 ```
 
 ---
@@ -285,7 +285,7 @@ Dashboard : http://192.168.2.11:8265
 
 ## Modo local (sin LAN)
 
-Si no se alcanza `192.168.2.11` (estás fuera del laboratorio):
+Si no se alcanza `192.168.1.11` (estás fuera del laboratorio):
 
 ```bash
 ./stk up        # Jupyter local en la Mac + Ray single-node (sin PCs)
@@ -338,7 +338,7 @@ El notebook crea el repo si no existe. Para descargar/evaluar no se necesita tok
 ```
 
 - `ray status`: nodos vivos y recursos.
-- Dashboard Ray: `http://192.168.2.11:8265` (nodos, jobs, actores, logs).
+- Dashboard Ray: `http://192.168.1.11:8265` (nodos, jobs, actores, logs).
 - `cluster_status.yml` además muestra `nvidia-smi` (VRAM/util), RAM y disco NFS por nodo.
 - Métricas de entrenamiento: DataFrame de Tune en el notebook y `progress.csv` bajo
   `/srv/dldata/ray_results/<run>/`.
@@ -350,9 +350,9 @@ El notebook crea el repo si no existe. Para descargar/evaluar no se necesita tok
 
 | Síntoma | Causa / solución |
 |---|---|
-| `stk up` cae a modo local | La Mac no alcanza `192.168.2.11` por SSH. Revisa Internet Sharing, cable/switch e IPs fijas. |
-| Las PCs no tienen internet | Internet Sharing debe compartir la conexión hacia el puerto del switch; `ipconfig getifaddr bridge100` debe dar `192.168.2.1`. |
-| Conflicto de subred con el WiFi | Si tu WiFi ya usa 192.168.2.x, cambia la red del router o la configuración de Internet Sharing. |
+| `stk up` cae a modo local | La Mac no alcanza `192.168.1.11` por SSH. Revisa Internet Sharing, cable/switch e IPs fijas. |
+| Las PCs no tienen internet | Internet Sharing debe compartir la conexión hacia el puerto del switch; `ipconfig getifaddr bridge100` debe dar `192.168.1.1`. |
+| Conflicto de subred con el WiFi | Si tu WiFi ya usa 192.168.1.x, cambia la red del router o la configuración de Internet Sharing. |
 | `glibc X < 2.34` | Ubuntu demasiado viejo; actualiza a 22.04/24.04. |
 | `torch.cuda.is_available() == False` | Driver NVIDIA o falta reiniciar. `nvidia-smi` en la PC. |
 | Secure Boot impide cargar el driver | Inscribe la MOK (`mokutil --import`) o desactiva Secure Boot. |
@@ -372,8 +372,8 @@ El notebook crea el repo si no existe. Para descargar/evaluar no se necesita tok
 - `labcluster` es una llave sin passphrase para automatización: solo en tu Mac.
 - El repo HF es público: solo pesos, videos y métricas. Los datos crudos no suben.
 - `trainer` tiene sudo sin contraseña en la red de laboratorio; no la expongas a internet.
-- `nfs_client_cidr` limitado a `192.168.2.0/24`.
-- UFW permite todo el tráfico interno de `192.168.2.0/24`: Ray usa puertos dinámicos para health-checks de los raylet. La red está aislada detrás de la Mac.
+- `nfs_client_cidr` limitado a `192.168.1.0/24`.
+- UFW permite todo el tráfico interno de `192.168.1.0/24`: Ray usa puertos dinámicos para health-checks de los raylet. La red está aislada detrás de la Mac.
 
 ---
 
@@ -439,3 +439,22 @@ dl-project-infra/
   Si crece demasiado, borra runs antiguos desde la web de HF.
 - La copia de `MarioCar/` es *vendored*: el repo de GitHub es la fuente de verdad para el
   clúster. Sincroniza cambios desde tu proyecto original cuando los haya.
+
+---
+
+## Despliegue actual: 6 PCs con router gateway (Mac fuera)
+
+Desde 2026-11-28 el clúster ya no usa la Mac como gateway ni worker:
+
+- Router/gateway/DHCP: `192.168.1.1` (WAN por WiFi de la universidad).
+- `pc01` = coordinador `192.168.1.11`; workers `pc02–pc06` = `.12–.16`.
+- La Mac queda fuera del cómputo.
+- El USB `STKUSB` contiene `stk-bootstrap/auto_setup.sh` y `setup_head.sh`.
+  Flujo: ejecutar `sudo bash auto_setup.sh pc02` … `pc06`; al final
+  `sudo bash auto_setup.sh pc01`, que instala NFS/Ray/Jupyter, configura
+  Tailscale y aplica el hardening.
+- Tailscale va **solo en pc01** como subnet router de `192.168.1.0/24`.
+- Los demás usuarios de las PCs se **bloquean** (no se borran sus `/home`).
+
+Requisito importante: en el router, el rango DHCP debe ser
+`192.168.1.100–192.168.1.200` para no chocar con las IPs fijas `.11–.16`.

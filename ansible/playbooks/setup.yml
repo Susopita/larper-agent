@@ -15,8 +15,8 @@
         if mountpoint -q /data; then
           findmnt -no SOURCE /data
         else
-          lsblk -b -dn -o NAME,SIZE,FSTYPE \
-            | awk '$3=="ext4" && $2>400000000000 {print "/dev/"$1; exit}'
+          lsblk -b -l -n -o NAME,SIZE,FSTYPE,TYPE \
+            | awk '$4=="part" && $3=="ext4" && $2>400000000000 {print "/dev/"$1; exit}'
         fi
       register: data_source
       changed_when: false

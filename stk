@@ -9,8 +9,8 @@
 #   ./stk sync        # sincroniza código/datos al head
 #   ./stk eval        # evalúa en la Mac el último checkpoint de Hugging Face
 #
-# Topología: Mac (192.168.2.1, gateway/DHCP + worker Ray) ── switch LS105G ──
-#            pc01 (head, 192.168.2.11) · pc02-04 (workers .12-.14)
+# Topología: Mac (192.168.1.1, gateway/DHCP + worker Ray) ── switch LS105G ──
+#            pc01 (head, 192.168.1.11) · pc02-04 (workers .12-.14)
 # =============================================================================
 set -euo pipefail
 
@@ -21,7 +21,7 @@ if [[ -x "${REPO_ROOT}/.local/ansible-venv/bin/ansible-playbook" ]]; then
 fi
 LOCAL_DIR="${REPO_ROOT}/.local"
 VENV_DIR="${LOCAL_DIR}/venv"
-HEAD_IP="${STK_HEAD_IP:-192.168.2.11}"
+HEAD_IP="${STK_HEAD_IP:-192.168.1.11}"
 SSH_KEY="${LAB_SSH_KEY:-${HOME}/.ssh/labcluster}"
 INVENTORY="${REPO_ROOT}/ansible/inventory/hosts.yml"
 SETUP_MARKER="${LOCAL_DIR}/setup.done"

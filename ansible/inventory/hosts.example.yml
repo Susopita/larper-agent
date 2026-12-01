@@ -1,6 +1,5 @@
 # Plantilla de inventario para 4 PCs (switch LS105G, 5 puertos).
-# La Mac es el gateway/DHCP (192.168.2.1) y NO va en este inventario:
-# se une a Ray como worker desde el comando `./stk up`.
+# El router es el gateway/DHCP (192.168.1.1); la Mac no forma parte del clúster.
 #
 # Copia este archivo a hosts.yml o genera con: scripts/discover_nodes.sh
 all:
@@ -14,12 +13,16 @@ all:
         ray_head:
           hosts:
             pc01:
-              ansible_host: 192.168.2.11
+              ansible_host: 192.168.1.11
         ray_workers:
           hosts:
             pc02:
-              ansible_host: 192.168.2.12
+              ansible_host: 192.168.1.12
             pc03:
-              ansible_host: 192.168.2.13
+              ansible_host: 192.168.1.13
             pc04:
-              ansible_host: 192.168.2.14
+              ansible_host: 192.168.1.14
+            pc05:
+              ansible_host: 192.168.1.15
+            pc06:
+              ansible_host: 192.168.1.16

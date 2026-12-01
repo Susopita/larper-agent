@@ -40,11 +40,35 @@ class LarpNet(DefaultPPOTorchRLModule):
                 print(f"[LarpNet][aviso] no existe {path}; se usan pesos aleatorios")
 
         if bool(cfg.get("freeze_encoder", False)):
-            encoder = getattr(self, "encoder", None)
-            if encoder is not None:
-                for param in encoder.parameters():
-                    param.requires_grad_(False)
-                print("[LarpNet] encoder congelado")
+            self._freeze_encoder()
+
+    # ------------------------------------------------------------ obs uint8
+    # El entorno puede emitir observaciones uint8 (``obs_uint8``) para mover
+    # 4x menos datos entre EnvRunners y learners por la red del clúster. La
+    # red se preentrenó con floats en [0, 1], así que se normaliza aquí.
+    @staticmethod
+    def _normalize(batch):
+        obs = batch.get("obs") if isinstance(batch, dict) else None
+        if isinstance(obs, torch.Tensor) and obs.dtype == torch.uint8:
+            batch = dict(batch)
+            batch["obs"] = obs.float().div_(255.0)
+        return batch
+
+    def _forward(self, batch, **kwargs):
+        return super()._forward(self._normalize(batch), **kwargs)
+
+    def _forward_train(self, batch, **kwargs):
+        return super()._forward_train(self._normalize(batch), **kwargs)
+
+    def compute_values(self, batch, embeddings=None):
+        return super().compute_values(self._normalize(batch), embeddings)
+
+    def _freeze_encoder(self) -> None:
+        encoder = getattr(self, "encoder", None)
+        if encoder is not None:
+            for param in encoder.parameters():
+                param.requires_grad_(False)
+            print("[LarpNet] encoder congelado")
 
 
 # Alias de compatibilidad: checkpoints antiguos guardaron la clase con este

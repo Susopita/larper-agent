@@ -28,3 +28,7 @@ MarioCar/.venv/
 # Artefactos de build
 *.egg-info/
 build/
+
+# Entregas y videos pesados: se publican en Hugging Face, no en GitHub.
+submissions/
+videos/

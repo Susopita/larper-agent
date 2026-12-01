@@ -4,7 +4,7 @@
 # genera ansible/inventory/hosts.yml automáticamente.
 #
 #   bash scripts/discover_nodes.sh
-#   LAB_CIDR=192.168.2.0/24 bash scripts/discover_nodes.sh
+#   LAB_CIDR=192.168.1.0/24 bash scripts/discover_nodes.sh
 #
 # Requisitos: nmap (recomendado: brew install nmap) y la llave ~/.ssh/labcluster
 # creada por prepare_usb.sh / bootstrap.
@@ -38,7 +38,7 @@ else
     IFACE="$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}')"
     IP="$(ip -4 -o addr show "${IFACE:-}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)"
   fi
-  [[ -n "${IP:-}" ]] || die "No se pudo detectar la IP local. Pasa LAB_CIDR=192.168.2.0/24."
+  [[ -n "${IP:-}" ]] || die "No se pudo detectar la IP local. Pasa LAB_CIDR=192.168.1.0/24."
   CIDR="${IP%.*}.0/24"
 fi
 log "Escaneando ${CIDR} en busca del puerto 22..."

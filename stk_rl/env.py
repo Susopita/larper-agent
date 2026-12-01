@@ -42,6 +42,19 @@ MODEL_CONFIG = {
     "conv_activation": "relu",
 }
 
+# Perfil de visión A/B: más capacidad y más contexto temporal. Sigue siendo
+# minúsculo para la restricción de 5 GB de inferencia.
+MODEL_CONFIG_V2 = {
+    "conv_filters": [
+        [32, [5, 5], 2],
+        [64, [5, 5], 2],
+        [128, [3, 3], 2],
+        [128, [3, 3], 1],
+        [256, [3, 3], 1],
+    ],
+    "conv_activation": "relu",
+}
+
 # Tipos de powerup de PySuperTuxKart 1.5 (pystk2.Powerup.Type).
 POWERUP_NOTHING = 0
 POWERUP_BUBBLEGUM = 1
@@ -72,29 +85,45 @@ DEFENSIVE_ATTACHMENTS = {0, 3, 6}
 # puntuales. La escala de una vuelta queda en decenas, compatible con
 # vf_clip_param=100.
 DEFAULT_REWARD = {
-    "progress": 0.01,                # +0.01 por metro de progreso
-    "tick_per_second": -0.012,       # coste por tiempo (rapidez)
-    "offroad_per_second": -1.2,      # fuera de pista
-    "rank_gain": 1.0,                # por puesto ganado
-    "rank_loss": 1.0,                # por puesto perdido
-    "pickup": 1.0,                   # recoger un ítem
-    "item_use": 0.5,                 # usar cualquier ítem
-    "offensive_use": 0.5,            # extra si es ofensivo
-    "utility_use": 0.25,             # extra si es zipper/switch/parachute
-    "backfire": 0.25,                # bonus por disparar mirando atrás
-    "offensive_hit": 1.0,            # extra si al disparar ofensivo ganas puesto
-    "safe_per_second": 0.05,         # mantener escudo/paracaídas activo
-    "hit_taken": 1.0,                # perder puesto sin protección
-    "fire_wasted": -0.05,            # disparar sin ítem
-    "finish": 20.0,                  # cruzar la meta
-    "placement": 2.0,                # por puesto mejor que el último
-    "timeout": -5.0,                 # agotar max_seconds / atasco
+    # La conducción debe dominar la señal; los ítems son táctica, no farmeo.
+    "progress": 0.03,                # +0.03 por metro de progreso
+    "tick_per_second": -0.02,        # coste por tiempo (rapidez)
+    "offroad_per_second": -2.0,      # fuera de pista
+    "rank_gain": 1.5,                # por puesto ganado
+    "rank_loss": 1.5,                # por puesto perdido
+    "pickup": 0.3,                   # recoger un ítem
+    "item_use": 0.2,                 # usar cualquier ítem
+    "offensive_use": 0.3,            # extra si es ofensivo
+    "utility_use": 0.2,              # extra si es zipper/switch/parachute
+    "backfire": 0.2,                 # bonus por disparar mirando atrás
+    "offensive_hit": 0.5,            # extra si al disparar ofensivo ganas puesto
+    "safe_per_second": 0.01,         # mantener escudo/paracaídas activo
+    "hit_taken": 2.0,                # penalización por perder puesto sin protección
+    "fire_wasted": -0.1,             # disparar sin ítem
+    "recovery": 0.5,                 # volver a pista tras salirse
+    "rescue_use": 0.2,               # usar rescue cuando está atascado/fuera
+    "stuck_per_second": -1.0,        # velocidad casi nula con coche en pista
+    "drift_per_second": 0.02,        # drift mantenido a velocidad
+    "nitro_per_second": 0.02,        # nitro usado en pista
+    "nitro_offroad": -0.5,           # nitro desperdiciado fuera de pista
+    "collision_gain": 0.2,           # contacto que mejora puesto/velocidad
+    "collision_loss": 0.2,           # contacto que te frena sin ganar puesto
+    "top1": 30.0,                    # bonus de victoria
+    "top14": 10.0,                   # bonus por cumplir el suelo top-14
+    "finish": 30.0,                  # cruzar la meta
+    "placement": 3.0,                # por puesto mejor que el último
+    "timeout": -20.0,                # agotar max_seconds / atasco
 }
 
 DEFAULT_ENV_CONFIG: dict[str, Any] = {
+    # Reproducibilidad: semilla propia del entorno, independiente de Ray.
+    "seed": 0,
     # Carrera
     "track": "lighthouse",
     "track_pool": None,      # lista de pistas para aleatorizar (p. ej. ["lighthouse", ...])
+    "kart_pool": None,        # lista de karts permitidos; None = todos los del motor
+    "avoid_duplicate_karts": False,  # con 20 karts hay solo 18 base; permitir repetidos
+    "steer_explore": 0.0,      # epsilon de volante aleatorio solo durante training
     "laps": 1,
     "num_karts": 8,
     "difficulty": 2,          # 0=fácil, 1=medio, 2=difícil
@@ -154,6 +183,33 @@ def _item_count(item: dict | None) -> int:
     return int((item or {}).get("num") or 0)
 
 
+def _kart_xy(kart: dict):
+    """Posición 2D del kart; el motor usa Y como altura."""
+    loc = kart.get("location")
+    if loc is None:
+        return None
+    arr = np.asarray(loc, dtype=np.float32).reshape(-1)
+    if arr.size < 3:
+        return None
+    return arr[[0, 2]]
+
+
+def _nearest_opponent_distance(state: dict, slot: int) -> float:
+    me = _find_kart(state, slot)
+    my_xy = _kart_xy(me)
+    if my_xy is None:
+        return float("inf")
+    best = float("inf")
+    for other in state.get("karts", []) if state else []:
+        if int(other.get("id", -1)) == int(slot):
+            continue
+        other_xy = _kart_xy(other)
+        if other_xy is None:
+            continue
+        best = min(best, float(np.linalg.norm(my_xy - other_xy)))
+    return best
+
+
 def make_reward_fn(weights: dict | None = None, slot: int = 0, num_karts: int = 8):
     """Crea la ``reward_fn`` que espera ``stk_agent.env.TrainingEnv``.
 
@@ -175,8 +231,32 @@ def make_reward_fn(weights: dict | None = None, slot: int = 0, num_karts: int = 
         )
         reward = w["progress"] * progress
         reward += w["tick_per_second"] * seconds
-        if after.get("is_on_road") is False:
+        if not bool(after.get("is_on_road", True)):
             reward += w["offroad_per_second"] * seconds
+
+        action = ctx.action
+        before_speed = float(before.get("speed") or 0.0)
+        after_speed = float(after.get("speed") or 0.0)
+        on_road_before = bool(before.get("is_on_road", True))
+        on_road_after = bool(after.get("is_on_road", True))
+
+        # --- Recuperación / control fino ---
+        if (not on_road_before) and on_road_after:
+            reward += w["recovery"]
+        if bool(getattr(action, "rescue", False)) and (
+            not on_road_before or before_speed < 2.0
+        ):
+            reward += w["rescue_use"]
+        if on_road_after and after_speed < 1.0:
+            reward += w["stuck_per_second"] * seconds
+        if bool(getattr(action, "drift", False)) and on_road_after and after_speed > 8.0:
+            reward += w["drift_per_second"] * seconds
+        # El nitro solo se premia si realmente se está usando un ítem zipper.
+        if bool(getattr(action, "nitro", False)) and _item_type(before.get("powerup")) == POWERUP_ZIPPER:
+            if on_road_after:
+                reward += w["nitro_per_second"] * seconds
+            else:
+                reward += w["nitro_offroad"] * seconds
 
         # --- Puesto ---
         before_pos = int(before.get("position") or 0)
@@ -189,6 +269,16 @@ def make_reward_fn(weights: dict | None = None, slot: int = 0, num_karts: int = 
             elif rank_delta < 0:
                 reward -= w["rank_loss"] * (-rank_delta)
 
+        # --- Contacto: usar el choque como ventaja, no como freno gratuito ---
+        near_before = _nearest_opponent_distance(ctx.before, slot)
+        near_after = _nearest_opponent_distance(ctx.after, slot)
+        if near_after < 4.0:
+            speed_delta = after_speed - before_speed
+            if on_road_after and rank_delta > 0:
+                reward += w["collision_gain"] * min(rank_delta, 2)
+            elif near_before < 4.0 and speed_delta < -1.5 and rank_delta <= 0:
+                reward -= w["collision_loss"] * min(2.0, abs(speed_delta) / 2.0)
+
         # --- Ítems ---
         before_item = before.get("powerup")
         after_item = after.get("powerup")
@@ -196,7 +286,6 @@ def make_reward_fn(weights: dict | None = None, slot: int = 0, num_karts: int = 
         after_type = _item_type(after_item)
         before_num = _item_count(before_item)
         after_num = _item_count(after_item)
-        action = ctx.action
 
         picked_up = (
             after_num > before_num
@@ -230,13 +319,17 @@ def make_reward_fn(weights: dict | None = None, slot: int = 0, num_karts: int = 
         if protected:
             reward += w["safe_per_second"] * seconds
         if rank_delta < 0 and not protected:
-            reward += w["hit_taken"] * (-rank_delta)
+            reward -= w["hit_taken"] * (-rank_delta)
 
         # --- Fin ---
         if ctx.terminated:
             reward += w["finish"]
             position = after_pos or 1
             reward += w["placement"] * max(0, num_karts - position)
+            if position == 1:
+                reward += w["top1"]
+            if position <= 14:
+                reward += w["top14"]
         if ctx.truncated:
             reward += w["timeout"]
 
@@ -258,10 +351,15 @@ class STKRLlibEnv(gym.Env):
     def __init__(self, env_config: dict | None = None):
         cfg = {**DEFAULT_ENV_CONFIG, **(env_config or {})}
         self.cfg = cfg
+        # RNG propio para que dos runs con la misma --seed recorran las mismas
+        # pistas/karts aunque Ray no propague la semilla al reset.
+        self._rng = np.random.default_rng(int(cfg.get("seed", 0)))
+        self._track_name = str(cfg["track"])
 
         self.obs_h = int(cfg["obs_height"])
         self.obs_w = int(cfg["obs_width"])
         self.frame_stack = int(cfg["frame_stack"])
+        self.steer_explore = float(cfg.get("steer_explore", 0.0))
         self.enable_look_back = bool(cfg["enable_look_back"])
         self.n_vec = N_VEC_LOOKBACK if self.enable_look_back else N_VEC
         if self.frame_stack < 1:
@@ -280,6 +378,8 @@ class STKRLlibEnv(gym.Env):
             track=str(cfg["track"]),
             kart="random",
             bot_kart="random",
+            kart_pool=tuple(cfg["kart_pool"]) if cfg.get("kart_pool") else None,
+            avoid_duplicate_karts=bool(cfg.get("avoid_duplicate_karts", False)),
             laps=int(cfg["laps"]),
             num_karts=int(cfg["num_karts"]),
             difficulty=int(cfg["difficulty"]),
@@ -303,15 +403,40 @@ class STKRLlibEnv(gym.Env):
         )
 
         channels = 3 * self.frame_stack
-        self.observation_space = spaces.Box(
-            low=0.0, high=1.0,
-            shape=(self.obs_h, self.obs_w, channels),
-            dtype=np.float32,
-        )
+        # obs_uint8: emite píxeles uint8 (4x menos datos por la red); LarpNet
+        # los normaliza a [0, 1] dentro de la red.
+        self.obs_uint8 = bool(cfg.get("obs_uint8", False))
+        if self.obs_uint8:
+            self.observation_space = spaces.Box(
+                low=0, high=255,
+                shape=(self.obs_h, self.obs_w, channels),
+                dtype=np.uint8,
+            )
+        else:
+            self.observation_space = spaces.Box(
+                low=0.0, high=1.0,
+                shape=(self.obs_h, self.obs_w, channels),
+                dtype=np.float32,
+            )
         self.action_space = spaces.MultiDiscrete(self.n_vec)
         self._frames: deque[np.ndarray] = deque(maxlen=self.frame_stack)
         self._last_info: dict[str, Any] = {}
         self._closed = False
+
+        # Rescue automático (igual que el detector por velocímetro en
+        # inferencia): si la velocidad real queda bajo auto_rescue_speed
+        # durante auto_rescue_frames pasos, el siguiente paso pide rescue.
+        # Evita episodios enteros con el kart trabado contra un borde.
+        self.allow_drift_brake = bool(cfg.get("allow_drift_brake", False))
+        self.auto_rescue_frames = int(cfg.get("auto_rescue_frames", 0) or 0)
+        self.auto_rescue_speed = float(cfg.get("auto_rescue_speed", 1.5))
+        self.auto_rescue_grace = int(cfg.get("auto_rescue_grace", 72))
+        self.auto_rescue_cooldown = int(cfg.get("auto_rescue_cooldown", 72))
+        self._slow_steps = 0
+        self._steps = 0
+        self._last_rescue = -(10**9)
+        self._rescue_pending = False
+        self._moved = False
 
     # ------------------------------------------------------------------ obs
     def _process(self, rgb: np.ndarray) -> np.ndarray:
@@ -322,6 +447,8 @@ class STKRLlibEnv(gym.Env):
         else:
             self._frames.append(small)
         stacked = np.concatenate(tuple(self._frames), axis=-1)
+        if self.obs_uint8:
+            return stacked.astype(np.uint8, copy=True)
         return (stacked.astype(np.float32) / 255.0).copy()
 
     def _info(self, info: dict) -> dict:
@@ -329,7 +456,10 @@ class STKRLlibEnv(gym.Env):
         privileged = info.get("privileged") or {}
         karts = privileged.get("karts") or []
         me = next((k for k in karts if int(k.get("id", -1)) == 0), None)
-        out: dict[str, Any] = {"reward_defined": bool(info.get("reward_defined", True))}
+        out: dict[str, Any] = {
+            "reward_defined": bool(info.get("reward_defined", True)),
+            "track": self._track_name,
+        }
         if me is not None:
             out["race_position"] = int(me.get("position") or 0)
             out["laps"] = int(me.get("finished_laps") or 0)
@@ -345,24 +475,56 @@ class STKRLlibEnv(gym.Env):
         opts = dict(options or {})
         pool = self.cfg.get("track_pool") or []
         if pool and "track" not in opts:
-            index = int(self.np_random.integers(0, len(pool)))
+            index = int(self._rng.integers(0, len(pool)))
             opts["track"] = str(pool[index])
+        self._track_name = str(opts.get("track", self.cfg.get("track", "lighthouse")))
 
         if seed is None:
-            seed = int(self.np_random.integers(0, 2**31 - 1))
+            seed = int(self._rng.integers(0, 2**31 - 1))
 
         rgb, info = self._base.reset(seed=int(seed), options=opts or None)
         self._last_info = self._info(info)
+        self._slow_steps = 0
+        self._steps = 0
+        self._last_rescue = -(10**9)
+        self._rescue_pending = False
+        self._moved = False
         return self._process(rgb), dict(self._last_info)
 
     def step(self, action):
         flat = np.asarray(action).astype(np.int64).reshape(-1)
         if flat.size != len(self.n_vec):
             raise ValueError(f"Se esperaban {len(self.n_vec)} dimensiones; {flat.size}")
+        if self.steer_explore > 0.0 and self._rng.random() < self.steer_explore:
+            flat = flat.copy()
+            flat[0] = int(self._rng.integers(0, STEER_BINS))
 
         gym_action = decode_action(flat, self.enable_look_back)
+        if self.allow_drift_brake:
+            # Alumno destilado del experto: freno y drift son parte de su manejo.
+            gym_action["brake"] = int(flat[2])
+            gym_action["drift"] = int(flat[4])
+        if self._rescue_pending:
+            gym_action["rescue"] = 1
+            self._rescue_pending = False
+            self._last_rescue = self._steps
+            self._slow_steps = 0
         rgb, reward, terminated, truncated, info = self._base.step(gym_action)
         self._last_info = self._info(info)
+        self._steps += 1
+        if self.auto_rescue_frames > 0:
+            speed = float(self._last_info.get("speed", 0.0))
+            if speed > 3.0:
+                self._moved = True
+            self._slow_steps = (
+                self._slow_steps + 1 if (self._moved and speed < self.auto_rescue_speed) else 0
+            )
+            if (
+                self._steps > self.auto_rescue_grace
+                and self._steps - self._last_rescue > self.auto_rescue_cooldown
+                and self._slow_steps >= self.auto_rescue_frames
+            ):
+                self._rescue_pending = True
         return (
             self._process(rgb),
             float(reward),
@@ -380,17 +542,26 @@ class STKRLlibEnv(gym.Env):
 def action_to_stk(flat_action: np.ndarray, enable_look_back: bool = False) -> dict:
     """Acción con escalares para ``stk_agent.types.Action`` (evaluación)."""
     a = np.asarray(flat_action).astype(np.int64).reshape(-1)
+    # El freno y el rescue continuo degeneran el PPO inicial (el kart queda
+    # clavado). Se mantienen en el espacio de acciones por compatibilidad de
+    # checkpoints, pero se neutralizan; el rescue automático se hará en el
+    # wrapper cuando el vehículo esté fuera de pista/atascado.
     result = {
         "steer": float(-1.0 + 2.0 * a[0] / (STEER_BINS - 1)),
-        "acceleration": float(a[1] / (ACCEL_BINS - 1)),
-        "brake": bool(a[2]),
+        # Acelerar siempre un mínimo: evita que el PPO se quede clavado al
+        # inicio, cuando aún no distingue entre acelerar y no hacerlo.
+        "acceleration": float(max(0.25, a[1] / (ACCEL_BINS - 1))),
+        "brake": False,
         "nitro": bool(a[3]),
-        "drift": bool(a[4]),
+        "drift": False,
         "fire": bool(a[5]),
-        "rescue": bool(a[6]),
+        "rescue": False,
+        "look_back": False,
     }
     if enable_look_back or a.size > 7:
-        result["look_back"] = bool(a[7])
+        # Se mantiene la dimensión por compatibilidad, pero se neutraliza
+        # mientras el agente aprende a conducir; luego se reactiva.
+        result["look_back"] = False
     return result
 
 

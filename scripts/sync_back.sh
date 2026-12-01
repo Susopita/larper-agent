@@ -11,7 +11,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-HEAD_HOST="${HEAD_HOST:-192.168.2.11}"
+HEAD_HOST="${HEAD_HOST:-192.168.1.11}"
 LAB_USER="${LAB_USER:-trainer}"
 SSH_KEY="${LAB_SSH_KEY:-${HOME}/.ssh/labcluster}"
 SHARED_DIR="${SHARED_DIR:-/srv/dldata}"
