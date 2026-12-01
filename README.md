@@ -9,6 +9,22 @@ Hugging Face**.
 Un solo comando desde la Mac (`./stk up`) levanta todo y te imprime la URL de Jupyter:
 con LAN usa el clúster completo; sin LAN cae a modo local en la Mac.
 
+## Modelo final
+
+La entrega final es **`the_six_and_seven`**: un agente que predice **waypoints** desde
+4 frames RGB y los sigue con un controlador *pure pursuit*, con modelos especializados
+para `black_forest`, `stk_enterprise` y `volcano_island`.
+
+- **Código:** este repositorio.
+- **Pesos y entrega:** <https://huggingface.co/Susopita/LarpNet>
+- **Arquitectura:** [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md)
+- **Infraestructura del clúster:** [`docs/INFRAESTRUCTURA.md`](docs/INFRAESTRUCTURA.md)
+- **Tiempos y métricas:** [`docs/METRICAS.md`](docs/METRICAS.md)
+- **Reproducir:** [`docs/REPRODUCIR.md`](docs/REPRODUCIR.md)
+
+Resultado de la evaluación interna (20 pistas, 20 karts, Hard): **100 % de carreras
+terminadas**, top-14 en **12/20**, posición media **11.6** y tiempo medio **177.5 s**.
+
 ---
 
 ## Arquitectura
